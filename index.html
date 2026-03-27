@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8">
+    <title>Untitled</title>
+    
+
+  </head>
+    
+  <body>
+  <!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Air Drawing + Heart Gesture</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            user-select: none;
+        }
+        body {
+            background: #0a0a2a;
+            overflow: hidden;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            touch-action: none;
+        }
+        /* Drawing canvas (full screen) */
+        #drawCanvas {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            display: block;
+            z-index: 1;
+            pointer-events: none;
+        }
+        /* Small camera preview (mirrored) */
+        #videoPreview {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 130px;
+            border-radius: 20px;
+            border: 2px solid rgba(255,255,255,0.4);
+            z-index: 10;
+            background: #000;
+            transform: scaleX(-1);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+        }
+        /* Control panel (from line drawing) */
+        .controls {
+            position: fixed;
+            bottom: 20px;
+            left: 20px;
+            background: rgba(30,30,50,0.85);
+            backdrop-filter: blur(10px);
+            padding: 8px 15px;
+            border-radius: 40px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+            z-index: 20;
+            border: 1px solid rgba(255,255,255,0.2);
+        }
+        .controls button, .controls input, .controls label {
+            cursor: pointer;
+            background: rgba(0,0,0,0.6);
+            border: none;
+            color: white;
+            padding: 6px 12px;
+            border-radius: 30px;
+            font-size: 12px;
+            font-weight: bold;
+            transition: 0.2s;
+        }
+        .controls button:active {
+            transform: scale(0.95);
+        }
+        .controls input {
+            width: 36px;
+            padding: 6px;
+            text-align: center;
+        }
+        .controls label {
+            background: transparent;
+            padding: 6px 0;
+        }
+        .color-preview {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            border: 2px solid white;
+            display: inline-block;
+            vertical-align: middle;
+        }
+        /* Status message */
+        .status {
+            position: fixed;
+            top: 20px;
+            left: 20px;
+            background: rgba(0,0,0,0.6);
+            backdrop-filter: blur(8px);
+            padding: 6px 14px;
+            border-radius: 30px;
+            color: #0f0;
+            font-family: monospace;
+            font-size: 12px;
+            z-index: 20;
+            pointer-events: none;
+        }
+        /* Credit */
+        .credit {
+            position: fixed;
+            bottom: 8px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 10px;
+            color: rgba(255,255,255,0.5);
+            z-index: 20;
+            font-family: monospace;
+            pointer-events: none;
+        }
+        @media (max-width: 700px) {
+            .controls { gap: 6px; padding: 6px 12px; bottom: 12px; left: 12px; }
+            .controls button, .controls input, .controls label { padding: 4px 8px; font-size: 10px; }
+            #videoPreview { width: 90px; bottom: 12px; right: 12px; }
+            .status { font-size: 9px; top: 10px; left: 10px; }
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+</head>
+<body>
+
+<video id="videoPreview" autoplay muted playsinline></video>
+<canvas id="drawCanvas"></canvas>
+
+<div class="controls">
+    <button id="clearBtn">🧹 Clear All</button>
+    <button id="undoBtn">↩️ Undo</button>
+    <button id="redoBtn">↪️ Redo</button>
+    <input type="color" id="colorPicker" value="#ff3366">
+    <label>✏️</label>
+    <input type="range" id="brushSize" min="2" max="30" value="5" step="1">
+    <span id="sizeValue" style="background:transparent;">5</span>
+    <button id="toggleDrawBtn">⏸️ Pause</button>
+</div>
+<div class="status" id="statusMsg">🖐️ Show hand | ✍️ Index draws | 🤏 Pinch = heart | 👍 Thumbs‑up clears all</div>
+<div class="credit">Created by Asad</div>
+
+<script>
+    // ---------- DOM Elements ----------
+    const video = document.getElementById('videoPreview');
+    const canvas = document.getElementById('drawCanvas');
+    const ctx = canvas.getContext('2d');
+    const clearBtn = document.getElementById('clearBtn');
+    const undoBtn = document.getElementById('undoBtn');
+    const redoBtn = document.getElementById('redoBtn');
+    const colorPicker = document.getElementById('colorPicker');
+    const brushSizeSlider = document.getElementById('brushSize');
+    const sizeSpan = document.getElementById('sizeValue');
+    const toggleDrawBtn = document.getElementById('toggleDrawBtn');
+    const statusDiv = document.getElementById('statusMsg');
+
+    // ---------- Drawing State ----------
+    let drawingEnabled = true;      // user can pause drawing
+    let currentlyDrawing = false;   // whether actively drawing (index finger tracked)
+    let lastX = null, lastY = null;
+    let brushColor = '#ff3366';
+    let brushWidth = 5;
+
+    // History (undo/redo)
+    let historyStack = [];
+    let historyIndex = -1;
+    const MAX_HISTORY = 50;
+
+    // ---------- Heart State ----------
+    let heartX = null, heartY = null;
+    let pinchActive = false;         // is pinch gesture currently active?
+    let lastPinchState = false;      // to detect start/release
+    let thumbUpActive = false;       // avoid repeated clears
+    let lastClearTime = 0;
+    const CLEAR_COOLDOWN = 800;
+
+    // ---------- Canvas Setup ----------
+    function resizeCanvas() {
+        // save current drawing before resize
+        let oldCanvas = null;
+        if (canvas.width > 0 && canvas.height > 0) {
+            oldCanvas = document.createElement('canvas');
+            oldCanvas.width = canvas.width;
+            oldCanvas.height = canvas.height;
+            oldCanvas.getContext('2d').drawImage(canvas, 0, 0);
+        }
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = brushWidth;
+        ctx.strokeStyle = brushColor;
+        if (oldCanvas) {
+            ctx.drawImage(oldCanvas, 0, 0);
+        }
+        // redraw heart if exists
+        if (heartX !== null && heartY !== null) drawHeart();
+        saveToHistory();
+    }
+    window.addEventListener('resize', () => resizeCanvas());
+    resizeCanvas();
+
+    // Save canvas state (for undo/redo) – does NOT include heart (heart is separate)
+    function saveToHistory() {
+        historyStack = historyStack.slice(0, historyIndex + 1);
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        historyStack.push(imageData);
+        if (historyStack.length > MAX_HISTORY) historyStack.shift();
+        historyIndex = historyStack.length - 1;
+    }
+
+    function undo() {
+        if (historyIndex > 0) {
+            historyIndex--;
+            ctx.putImageData(historyStack[historyIndex], 0, 0);
+            drawHeart(); // re‑draw heart on top
+        }
+    }
+
+    function redo() {
+        if (historyIndex < historyStack.length - 1) {
+            historyIndex++;
+            ctx.putImageData(historyStack[historyIndex], 0, 0);
+            drawHeart();
+        }
+    }
+
+    function clearCanvas() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        saveToHistory();
+        drawHeart(); // heart remains if exists
+    }
+
+    function updateBrush() {
+        ctx.strokeStyle = brushColor;
+        ctx.lineWidth = brushWidth;
+    }
+
+    // ---------- Heart Drawing ----------
+    function drawHeart() {
+        if (heartX === null || heartY === null) return;
+        // Save current canvas content temporarily? No, heart is drawn on top but we need to restore lines after? 
+        // Actually we draw heart after each canvas change. We'll just draw it directly.
+        // But we must not erase lines. So we draw heart on top.
+        // However the heart should be redrawn every time canvas changes (undo/redo/clear). 
+        // We'll call drawHeart() after any canvas modification.
+        // For performance, we can just draw it now.
+        ctx.save();
+        const size = Math.min(canvas.width, canvas.height) * 0.08;
+        const heartSize = Math.max(35, Math.min(size, 70));
+        ctx.shadowBlur = 0;
+        drawHeartShape(ctx, heartX, heartY, heartSize);
+        ctx.restore();
+    }
+
+    function drawHeartShape(context, x, y, size) {
+        context.beginPath();
+        const topCurve = size * 0.3;
+        context.moveTo(x, y - topCurve);
+        context.bezierCurveTo(
+            x - size / 2, y - size / 2,
+            x - size, y + size / 3,
+            x, y + size
+        );
+        context.bezierCurveTo(
+            x + size, y + size / 3,
+            x + size / 2, y - size / 2,
+            x, y - topCurve
+        );
+        context.fillStyle = '#ff3366';
+        context.shadowColor = 'rgba(255,51,102,0.4)';
+        context.shadowBlur = 12;
+        context.fill();
+        context.shadowBlur = 0;
+        // inner highlight
+        context.beginPath();
+        context.arc(x - size * 0.2, y - size * 0.2, size * 0.1, 0, Math.PI * 2);
+        context.fillStyle = '#ff99bb';
+        context.fill();
+    }
+
+    function clearHeart() {
+        heartX = null;
+        heartY = null;
+        drawHeart(); // redraw canvas without heart
+        statusDiv.innerText = '❤️ Heart cleared.';
+        setTimeout(() => {
+            statusDiv.innerText = '🖐️ Show hand | ✍️ Index draws | 🤏 Pinch = heart | 👍 Thumbs‑up clears all';
+        }, 1500);
+    }
+
+    function clearAll() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        heartX = null;
+        heartY = null;
+        saveToHistory();
+        statusDiv.innerText = '✨ Everything cleared.';
+        setTimeout(() => {
+            statusDiv.innerText = '🖐️ Show hand | ✍️ Index draws | 🤏 Pinch = heart | 👍 Thumbs‑up clears all';
+        }, 1500);
+    }
+
+    // ---------- Hand Tracking ----------
+    function getMirroredCoords(xNorm, yNorm) {
+        const mirrorX = 1 - xNorm;
+        return { x: mirrorX * canvas.width, y: yNorm * canvas.height };
+    }
+
+    function isPinch(landmarks) {
+        const thumbTip = landmarks[4];
+        const indexTip = landmarks[8];
+        const dx = thumbTip.x - indexTip.x;
+        const dy = thumbTip.y - indexTip.y;
+        const dist = Math.hypot(dx, dy);
+        return dist < 0.05;
+    }
+
+    function isThumbsUp(landmarks) {
+        const thumbTip = landmarks[4];
+        const thumbMcp = landmarks[2];
+        const indexTip = landmarks[8];
+        const indexMcp = landmarks[5];
+        const thumbRaised = (thumbTip.y < thumbMcp.y - 0.05);
+        const indexBent = (indexTip.y > indexMcp.y + 0.02);
+        return thumbRaised && indexBent;
+    }
+
+    // MediaPipe
+    const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults((results) => {
+        if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) {
+            if (currentlyDrawing) {
+                // drawing stroke ends
+                if (currentlyDrawing) {
+                    currentlyDrawing = false;
+                    lastX = lastY = null;
+                    saveToHistory();
+                }
+            }
+            if (pinchActive) pinchActive = false;
+            return;
+        }
+
+        const landmarks = results.multiHandLandmarks[0];
+        const indexTip = landmarks[8];
+        const { x: indexX, y: indexY } = getMirroredCoords(indexTip.x, indexTip.y);
+
+        // ---- Thumbs-up clear all ----
+        if (isThumbsUp(landmarks)) {
+            const now = Date.now();
+            if (now - lastClearTime > CLEAR_COOLDOWN && !thumbUpActive) {
+                clearAll();
+                lastClearTime = now;
+            }
+            thumbUpActive = true;
+            // deactivate any active gestures
+            if (currentlyDrawing) {
+                currentlyDrawing = false;
+                lastX = lastY = null;
+                saveToHistory();
+            }
+            if (pinchActive) pinchActive = false;
+            return;
+        } else {
+            thumbUpActive = false;
+        }
+
+        // ---- Pinch detection for heart ----
+        const pinch = isPinch(landmarks);
+        if (pinch) {
+            if (!pinchActive) {
+                // pinch just started
+                pinchActive = true;
+                if (heartX === null || heartY === null) {
+                    // create heart at index tip
+                    heartX = indexX;
+                    heartY = indexY;
+                    drawHeart();
+                    statusDiv.innerText = '❤️ Heart created! Keep pinching to move.';
+                } else {
+                    // just moving, no message spam
+                }
+            } else {
+                // moving heart
+                heartX = indexX;
+                heartY = indexY;
+                drawHeart();
+            }
+            // while pinching, do NOT draw lines
+            if (currentlyDrawing) {
+                currentlyDrawing = false;
+                lastX = lastY = null;
+                saveToHistory();
+            }
+            return;
+        } else {
+            if (pinchActive) {
+                pinchActive = false;
+                statusDiv.innerText = '🤏 Pinch released. Heart placed.';
+                setTimeout(() => {
+                    if (!pinchActive && !thumbUpActive)
+                        statusDiv.innerText = '🖐️ Show hand | ✍️ Index draws | 🤏 Pinch = heart | 👍 Thumbs‑up clears all';
+                }, 1500);
+            }
+        }
+
+        // ---- If we reach here, pinch is not active. Handle line drawing with index finger ----
+        if (!drawingEnabled) {
+            if (currentlyDrawing) {
+                currentlyDrawing = false;
+                lastX = lastY = null;
+                saveToHistory();
+            }
+            return;
+        }
+
+        if (!currentlyDrawing) {
+            // start drawing stroke
+            currentlyDrawing = true;
+            lastX = indexX;
+            lastY = indexY;
+        } else {
+            if (lastX !== null && lastY !== null && (indexX !== lastX || indexY !== lastY)) {
+                ctx.beginPath();
+                ctx.moveTo(lastX, lastY);
+                ctx.lineTo(indexX, indexY);
+                ctx.stroke();
+            }
+            lastX = indexX;
+            lastY = indexY;
+        }
+    });
+
+    // Camera setup
+    const camera = new Camera(video, {
+        onFrame: async () => {
+            await hands.send({ image: video });
+        },
+        width: 640,
+        height: 480
+    });
+    camera.start().catch(err => {
+        console.error(err);
+        statusDiv.innerText = '❌ Camera access denied.';
+    });
+
+    // ---------- UI Listeners ----------
+    clearBtn.addEventListener('click', () => clearAll());
+    undoBtn.addEventListener('click', () => undo());
+    redoBtn.addEventListener('click', () => redo());
+    colorPicker.addEventListener('input', (e) => {
+        brushColor = e.target.value;
+        updateBrush();
+    });
+    brushSizeSlider.addEventListener('input', (e) => {
+        brushWidth = parseInt(e.target.value);
+        sizeSpan.innerText = brushWidth;
+        updateBrush();
+    });
+    toggleDrawBtn.addEventListener('click', () => {
+        drawingEnabled = !drawingEnabled;
+        if (!drawingEnabled) {
+            if (currentlyDrawing) {
+                currentlyDrawing = false;
+                lastX = lastY = null;
+                saveToHistory();
+            }
+            toggleDrawBtn.textContent = '▶️ Resume';
+            statusDiv.innerText = '⏸️ Drawing paused. Pinch & thumbs‑up still work.';
+        } else {
+            toggleDrawBtn.textContent = '⏸️ Pause';
+            statusDiv.innerText = '✍️ Drawing resumed.';
+            setTimeout(() => {
+                if (!pinchActive && !thumbUpActive)
+                    statusDiv.innerText = '🖐️ Show hand | ✍️ Index draws | 🤏 Pinch = heart | 👍 Thumbs‑up clears all';
+            }, 1500);
+        }
+    });
+
+    updateBrush();
+    saveToHistory();
+</script>
+</body>
+</html>
+    
+  </body>
+  
+</html>
